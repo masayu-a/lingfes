@@ -295,6 +295,102 @@ class LotteryTests(unittest.TestCase):
             for output in (root/"out"/"web_public").iterdir():
                 self.assertNotIn("person1@example.org",output.read_text(encoding="utf-8-sig"))
 
+    def test_A_B_C_same_presenter_one_badge_and_onsite_seat(self):
+        """Three independent presentations, but only one person-level badge."""
+        with tempfile.TemporaryDirectory() as d:
+            p=pathlib.Path(d)/"forms.xlsx"
+            write_test_xlsx(p,[form_row(i,slot=slot,name="同一主発表者",
+                                       email="same@example.org",onsite=ONSITE_YES)
+                               for i,slot in ((1,"A"),(2,"B"),(3,"C"))])
+            r=lottery.read_forms_export(p)
+            lottery.classify_submissions(r)
+            lottery.validate_presenter_consistency(r)
+            lottery.assign_booths(r,"58123.45")
+            lottery.assign_posters(r,"58123.45")
+            onsite=lottery.assign_onsite(r,"58123.45")
+            notices,badges=lottery.build_notification_rows(r,onsite,"PREVIEW")
+            self.assertEqual(len(notices),3)
+            self.assertEqual(len(onsite["people"]),1)
+            self.assertEqual(len(badges),1)
+            self.assertEqual(badges[0]["PersonKey"],"P0001")
+            self.assertEqual(badges[0]["RepresentativeID"],"0001")
+            self.assertEqual(badges[0]["Poster28Slot"],"A,B,C")
+            self.assertEqual(badges[0]["BadgeType"],"BOTH")
+
+    def test_same_person_cross_slot_onsite_yes_no_is_blocked(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=pathlib.Path(d)/"forms.xlsx"
+            write_test_xlsx(p,[form_row(1,slot="A",name="同一主発表者",
+                                       email="same@example.org",onsite=ONSITE_YES),
+                               form_row(2,slot="B",name="同一主発表者",
+                                       email="same@example.org",onsite="いいえ")])
+            r=lottery.read_forms_export(p)
+            lottery.classify_submissions(r)
+            with self.assertRaisesRegex(ValueError,"3月27日所内配信希望に矛盾"):
+                lottery.validate_presenter_consistency(r)
+            lottery.assign_booths(r,"58123.45")
+            lottery.assign_posters(r,"58123.45")
+            with self.assertRaisesRegex(ValueError,"3月27日所内配信希望に矛盾"):
+                lottery.assign_onsite(r,"58123.45")
+
+    def test_same_person_outside_and_seat_request_is_blocked(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=pathlib.Path(d)/"forms.xlsx"
+            write_test_xlsx(p,[form_row(1,slot="A",name="同一主発表者",
+                                       email="same@example.org",onsite=ONSITE_OUT),
+                               form_row(2,slot="C",name="同一主発表者",
+                                       email="same@example.org",onsite=ONSITE_YES)])
+            r=lottery.read_forms_export(p)
+            lottery.classify_submissions(r)
+            with self.assertRaisesRegex(ValueError,"3月27日所内配信希望に矛盾"):
+                lottery.validate_presenter_consistency(r)
+
+    def test_same_email_different_presenter_names_is_blocked(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=pathlib.Path(d)/"forms.xlsx"
+            write_test_xlsx(p,[form_row(1,slot="A",name="山田太郎",
+                                       email="shared@example.org"),
+                               form_row(2,slot="B",name="山田花子",
+                                       email="shared@example.org")])
+            r=lottery.read_forms_export(p)
+            lottery.classify_submissions(r)
+            with self.assertRaisesRegex(ValueError,"主発表者名が一致しません"):
+                lottery.validate_presenter_consistency(r)
+
+    def test_poster_wishes_remain_independent_for_each_slot(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=pathlib.Path(d)/"forms.xlsx"
+            write_test_xlsx(p,[form_row(1,slot="A",name="同一主発表者",
+                                       email="same@example.org",onsite=ONSITE_YES,
+                                       poster="はい"),
+                               form_row(2,slot="B",name="同一主発表者",
+                                       email="same@example.org",onsite=ONSITE_YES,
+                                       poster="いいえ")])
+            r=lottery.read_forms_export(p)
+            lottery.classify_submissions(r)
+            lottery.validate_presenter_consistency(r)
+            lottery.assign_booths(r,"58123.45")
+            lottery.assign_posters(r,"58123.45")
+            onsite=lottery.assign_onsite(r,"58123.45")
+            notices,badges=lottery.build_notification_rows(r,onsite,"PREVIEW")
+            self.assertEqual(len(notices),2)
+            self.assertEqual(len(badges),1)
+            self.assertEqual(badges[0]["Poster28Slot"],"A")
+            self.assertEqual(badges[0]["BadgeType"],"BOTH")
+
+    def test_cancelled_history_does_not_trigger_person_consistency(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=pathlib.Path(d)/"forms.xlsx"
+            write_test_xlsx(p,[form_row(1,slot="A",name="同一主発表者",
+                                       email="same@example.org",onsite=ONSITE_YES),
+                               form_row(2,slot="B",name="同一主発表者",
+                                       email="same@example.org",onsite="いいえ",
+                                       action="申込修正（上書き）",old="1")])
+            r=lottery.read_forms_export(p)
+            lottery.classify_submissions(r)
+            self.assertEqual([x["status"] for x in r],["SUPERSEDED","ACTIVE"])
+            lottery.validate_presenter_consistency(r)
+
     def test_person_multiple_slots_uses_one_badge_type(self):
         """同じ主発表者の複数採択は1枚の参加証にまとめる。"""
         with tempfile.TemporaryDirectory() as d:

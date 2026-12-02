@@ -483,6 +483,46 @@ def obtain_nikkei_close(mode: str, now: datetime | None = None,
     return d, p, phase
 
 
+def validate_presenter_consistency(records: list[dict]) -> None:
+    """Check identities and 3/27 onsite answers across valid A/B/C submissions.
+
+    Presenter onsite permissions are person-level; poster wishes are slot-level.
+    Uncertain identity or contradictory onsite answers must be reviewed before
+    the lottery, rather than silently merged or treated as extra lottery tickets.
+    """
+    relevant = {"ACTIVE", "BOOTH_SELECTED", "GALLERY_OVERFLOW",
+                "GALLERY_COAUTHOR", "GALLERY_MANUAL"}
+    by_email = defaultdict(list)
+    for r in records:
+        if r["status"] in relevant:
+            by_email[r["email"]].append(r)
+
+    for email, submissions in by_email.items():
+        if len(submissions) < 2:
+            continue
+        submissions = sorted(submissions, key=lambda r: r["no"])
+        ids = ", ".join(r["id"] for r in submissions)
+        name_keys = {norm(r["name"]) for r in submissions}
+        if len(name_keys) != 1:
+            details = ", ".join(f"{r['id']}={r['name']}" for r in submissions)
+            raise ValueError(
+                f"同一メールアドレス {email} の主発表者名が一致しません "
+                f"（受付番号 {ids}: {details}）。同一人物か別人かを事務局で確認してください。"
+            )
+        onsite_choices = {r["onsite"] for r in submissions}
+        if len(onsite_choices) != 1:
+            labels = {"NO": "希望なし", "SEAT_REQUEST": "28席抽選希望",
+                      "OUTSIDE_CAPACITY": "定員外（居室あり・実行委員）"}
+            details = ", ".join(
+                f"{r['id']}={labels.get(r['onsite'], r['onsite'])}"
+                for r in submissions
+            )
+            raise ValueError(
+                f"主発表者 {submissions[0]['name']} の3月27日所内配信希望に矛盾があります "
+                f"（受付番号 {ids}: {details}）。事務局で確認してください。"
+            )
+
+
 def assign_booths(records: list[dict], price: str) -> dict[str, list[dict]]:
     """抽選対象のみを各枠でSHA-256昇順。辞退があっても繰上げはしない。"""
     groups = {}
@@ -522,6 +562,7 @@ def assign_posters(records: list[dict], price: str) -> dict[str, list[dict]]:
 
 def assign_onsite(records: list[dict], price: str) -> dict:
     """3/27国語研所内配信はオンラインブース採択者の希望者だけを対象とし、主発表者1人1席。"""
+    validate_presenter_consistency(records)
     allowed = {"BOOTH_SELECTED"}  # 所内配信はオンラインブース採択者のみ。ギャラリー対象者は除外。
     people = defaultdict(list)
     for r in records:
@@ -827,6 +868,7 @@ def run_draw(source_file: Path, outdir: Path, mode: str = MODE,
     """同じ入力原簿と株価から、何度でも完全に再現可能な抽選結果を生成する。"""
     records = read_forms_export(source_file, FORM_EXPORT_TIMEZONE)
     history = classify_submissions(records)
+    validate_presenter_consistency(records)
     price_date, price, phase = obtain_nikkei_close(mode, now=now, override=manual_price)
     booths = assign_booths(records, price)
     posters = assign_posters(records, price)
