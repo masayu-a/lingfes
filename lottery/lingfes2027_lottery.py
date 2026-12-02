@@ -16,6 +16,7 @@
       A/C両方に申し込んでも1席。居室あり・実行委員は28席の定員外。
       現地ポスター採択者のうち希望者を優先し、残席を抽選する。
   (7) 全結果を事務局用CSVに、個人情報を除いた結果を web_public/ に出力。
+  (8) Forms回答Excelから事務局専用の採択通知・参加証配信Excel台帳を自動生成。
 
 【SHA-256の厳密な仕様】
   - 終値 : 例 58123.45（カンマなし、小数点以下2桁。架空の数字）
@@ -583,6 +584,204 @@ def write_csv(path: Path, headers: list[str], rows: list[dict]) -> None:
             writer.writerow(out)
 
 
+
+# ================== 通知・参加証のExcel台帳（事務局専用） ==================
+# Forms元Excel -> 抽選結果 -> この台帳まで同一プログラムで行う。
+# PDF提出は別経路なのでPDFVerifiedは常にNO。AdminApprovedもNO。
+# SendStatusもHOLDを初期値にして、Excelを置いただけでは送信されない。
+SELECTION_HEADERS = [
+    "ApplicationID", "PersonID", "Name", "Email", "Affiliation", "Slot", "Title",
+    "ApplicationStatus", "BoothResult", "PosterResult", "OnsiteResult",
+    "NoticeCode", "BadgeType", "NoticeReason", "GalleryAllowed", "PDFVerified",
+    "AdminApproved", "DrawPhase", "IsDummy", "SendStatus", "SentAt", "LastError",
+]
+BADGE_HEADERS = [
+    "PersonKey", "RepresentativeID", "Name", "Affiliation", "Email",
+    "Valid", "Online27", "Onsite27Confirmed", "Onsite28Confirmed", "Poster28Slot",
+    "BadgeType", "DrawPhase", "PDFPath", "AdminApproved", "IsDummy",
+    "SendStatus", "SentAt", "LastError",
+]
+GALLERY_NOTICE_CODES = {"GALLERY_OVERFLOW", "GALLERY_COAUTHOR", "GALLERY_MANUAL"}
+
+
+def onsite_is_selected(status: str) -> bool:
+    return (status.startswith("現地配信・参加採択") or
+            status.startswith("28席の定員外"))
+
+
+def person_badge_type(onsite27: bool, poster28: bool) -> str:
+    return "BOTH" if onsite27 and poster28 else ("DAY1" if onsite27 else ("DAY2" if poster28 else "ONLINE"))
+
+
+def build_notification_rows(records: list[dict], onsite: dict, phase: str) -> tuple[list[dict], list[dict]]:
+    """抽選済みの辞書から、通知台帳と現地参加証台帳の行を生成する。
+
+    PREVIEWの行はIsDummy=YESだが、実際のFormsにテスト以外の回答が含まれ得る。
+    したがって「テスト送信時も宛先は必ず事務局固定」が絶対条件。
+    """
+    if phase not in ("PREVIEW", "FINAL"):
+        raise ValueError("抽選フェーズが未確定です")
+    preview = "YES" if phase != "FINAL" else "NO"
+    app_person = {}
+    person_badge = {}
+    by_id = {r["id"]: r for r in records if r["status"] == "BOOTH_SELECTED"}
+    for person in onsite["people"]:
+        person_apps = [x for x in person["applications"].split(";") if x]
+        poster_any = any(by_id[x]["poster_result"] == "現地ポスター採択" for x in person_apps if x in by_id)
+        person_badge[person["person_id"]] = person_badge_type(onsite_is_selected(person["status"]), poster_any)
+        for app_id in person_apps:
+            if app_id in app_person:
+                raise ValueError("同じ受付番号が異なる主発表者に関連付いています")
+            app_person[app_id] = person["person_id"]
+
+    selection_rows = []
+    allowed = {"BOOTH_SELECTED"} | GALLERY_NOTICE_CODES
+    for r in records:
+        status = r["status"]
+        if status not in allowed:
+            # 試験登録、修正前、取消、Reject、締切後等はメールを自動生成しない。
+            continue
+        is_selected = status == "BOOTH_SELECTED"
+        onsite_status = r["onsite_result"] if is_selected else "対象外"
+        poster_status = (r["poster_result"] if r["poster_result"] else
+                         ("希望なし" if is_selected and not r["poster_requested"] else "対象外"))
+        if is_selected and r["id"] not in app_person:
+            raise ValueError("ブース採択回答の主発表者が現地配信判定結果にありません")
+        badge_type = person_badge[app_person[r["id"]]] if is_selected else "EXCLUDED"
+        notice_code = badge_type if is_selected else status
+        selection_rows.append({
+            "ApplicationID": r["id"], "PersonID": app_person.get(r["id"], r["id"]),
+            "Name": r["name"], "Email": r["email"], "Affiliation": r["affiliation"],
+            "Slot": r["slot"], "Title": r["title"], "ApplicationStatus": status,
+            "BoothResult": r["booth_result"] if is_selected else "ブース非採択",
+            "PosterResult": poster_status,
+            "OnsiteResult": onsite_status if onsite_status else "希望なし",
+            "NoticeCode": notice_code, "BadgeType": badge_type,
+            "NoticeReason": r["reason"],
+            "GalleryAllowed": "YES" if r["gallery_allowed"] else "NO",
+            "PDFVerified": "NO", "AdminApproved": "NO", "DrawPhase": phase,
+            "IsDummy": preview, "SendStatus": "HOLD", "SentAt": "", "LastError": "",
+        })
+
+    # 現地参加証はオンラインのみの人には不要。主発表者1人につき1行。
+    by_id = {r["id"]: r for r in records if r["status"] == "BOOTH_SELECTED"}
+    badge_rows = []
+    for person in onsite["people"]:
+        apps = [by_id[a] for a in person["applications"].split(";") if a in by_id]
+        if not apps:
+            continue
+        onsite27 = onsite_is_selected(person["status"])
+        poster_slots = sorted({a["slot"] for a in apps if a["poster_result"] == "現地ポスター採択"})
+        poster28 = bool(poster_slots)
+        badge_type = person_badge_type(onsite27, poster28)
+        if badge_type == "ONLINE":
+            continue
+        person_id = person["person_id"]
+        badge_rows.append({
+            "PersonKey": "P" + person_id, "RepresentativeID": person_id,
+            "Name": person["name"], "Affiliation": apps[0]["affiliation"],
+            "Email": person["email"], "Valid": "はい", "Online27": "はい",
+            "Onsite27Confirmed": "はい" if onsite27 else "いいえ",
+            "Onsite28Confirmed": "はい" if poster28 else "いいえ",
+            "Poster28Slot": ",".join(poster_slots),
+            "BadgeType": badge_type, "DrawPhase": phase,
+            "PDFPath": "", "AdminApproved": "NO", "IsDummy": preview,
+            "SendStatus": "HOLD", "SentAt": "", "LastError": "",
+        })
+    if len({r["PersonKey"] for r in badge_rows}) != len(badge_rows):
+        raise ValueError("同じ人物への参加証PDFが重複しています")
+    return selection_rows, badge_rows
+
+
+def write_queue_workbook(path: Path, headers: list[str], rows: list[dict], table_name: str,
+                         phase: str, description: str) -> None:
+    """Excel Online (Business) の「表内に存在する行を一覧表示する」用のテーブルを出力。"""
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+    from openpyxl.worksheet.table import Table, TableStyleInfo
+    wb = Workbook()
+    readme = wb.active
+    readme.title = "使い方"
+    readme.sheet_view.showGridLines = False
+    readme.column_dimensions["A"].width = 31
+    readme.column_dimensions["B"].width = 110
+    info = [
+        ("用途", description),
+        ("入力ファイル", "Microsoft Formsの発表申込Excelをそのまま公式抽選プログラムに入力。台帳の手作成は不要。"),
+        ("抽選フェーズ", phase),
+        ("送信制限", "生成直後は全行 SendStatus=HOLD・AdminApproved=NO。自動送信は禁止。"),
+        ("テスト", "事務局テスト宛先に固定。対象の1行のみSendStatus=UNSENTへ変更して試す。"),
+        ("本番", "DrawPhase=FINALかつ申込・PDF・本人情報等を事務局確認した行だけ、AdminApproved=YES・SendStatus=UNSENTとする。"),
+        ("PDF確認", "PDFVerifiedは申込者の発表用確定版PDFの提出確認。台帳生成時は必ずNO。"),
+        ("参加証", "現地参加証はBadgeTypeがDAY1/DAY2/BOTHの主発表者に限る。オンラインのみは対象外。"),
+        ("メール", "採択通知と参加証PDF配信を別フローにする。送信成功後にのみSENT・SentAtを更新する。"),
+        ("安全管理", "氏名・メール・発表題目を含むため、ZIPのinternal_private/をGitHubや公開サイトに上げない。"),
+    ]
+    readme.append(["項目", "説明"])
+    for item in info: readme.append(list(item))
+    readme.freeze_panes = "B2"
+    for cell in readme[1]:
+        cell.font = Font(name="Yu Gothic", bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor="183C57")
+    for row in readme.iter_rows(min_row=2):
+        for cell in row:
+            cell.font = Font(name="Yu Gothic", color="283B4A", size=10)
+            cell.alignment = Alignment(wrap_text=True, vertical="center")
+        readme.row_dimensions[row[0].row].height = 44
+    ws = wb.create_sheet("採択通知" if table_name == "SelectionQueue" else "参加証配信")
+    ws.sheet_view.showGridLines = False
+    ws.append(headers)
+    for record in rows:
+        out=[]
+        for h in headers:
+            v = record.get(h, "")
+            if isinstance(v, str) and v.lstrip().startswith(("=", "+", "-", "@")):
+                v="'"+v  # メール本文や発表題目のExcel数式注入を防止
+            out.append(v)
+        ws.append(out)
+    if not rows:
+        # 空データでもExcelテーブルとして開けるように「送信不可」の番兵行を置く。
+        placeholder = {"SendStatus":"HOLD", "AdminApproved":"NO", "NoticeCode":"NO_RECIPIENT", "DrawPhase":phase,
+                       "IsDummy":"YES"}
+        ws.append([placeholder.get(h,"") for h in headers])
+    last_col = get_column_letter(len(headers))
+    tbl = Table(displayName=table_name, ref=f"A1:{last_col}{ws.max_row}")
+    tbl.tableStyleInfo = TableStyleInfo(name="TableStyleMedium2", showRowStripes=True)
+    ws.add_table(tbl)
+    ws.freeze_panes = "F2"
+    for col, field in enumerate(headers,1):
+        letter=get_column_letter(col)
+        ws.column_dimensions[letter].width = (36 if field in ("Title","PosterResult","OnsiteResult","NoticeReason","PDFPath")
+                                               else 28 if field in ("Name","Email","Affiliation") else 19)
+        top = ws.cell(1,col)
+        top.fill=PatternFill("solid",fgColor="183C57")
+        top.font=Font(name="Yu Gothic",color="FFFFFF",bold=True,size=10)
+        top.alignment=Alignment(wrap_text=True, vertical="center")
+        for rr in range(2,ws.max_row+1):
+            c=ws.cell(rr,col)
+            c.alignment=Alignment(wrap_text=True, vertical="top")
+            c.font=Font(name="Yu Gothic",color=("1B6B50" if field not in ("SendStatus","AdminApproved","PDFVerified") else "31599B"),size=10)
+            if field in ("ApplicationID","PersonID","RepresentativeID","PersonKey"):
+                c.number_format="@"
+    ws.row_dimensions[1].height=34
+    for rr in range(2,ws.max_row+1): ws.row_dimensions[rr].height=38
+    path.parent.mkdir(parents=True, exist_ok=True)
+    wb.save(path)
+
+
+def write_notification_workbooks(internal: Path, records: list[dict], onsite: dict, phase: str) -> dict:
+    """private配下に通知台帳を作成。元Forms Excelを追加加工する必要はない。"""
+    selection, badges = build_notification_rows(records, onsite, phase)
+    out = internal / "powerautomate"
+    write_queue_workbook(out / "01_採択通知_管理台帳.xlsx", SELECTION_HEADERS,
+                         selection, "SelectionQueue", phase, "発表申込・抽選結果の通知（回答IDごと）")
+    write_queue_workbook(out / "02_参加証配信_管理台帳.xlsx", BADGE_HEADERS,
+                         badges, "BadgeQueue", phase, "国語研現地参加証の配信（主発表者1人ごと）")
+    return {"selection_rows":len(selection), "badge_rows":len(badges)}
+# ================================================================
+
+
 def public_html(records: list[dict], booth: dict, poster: dict, onsite: dict,
                 price_date: str, price: str, phase: str) -> str:
     """外部CSS/JS不要の静的HTML。氏名・メールアドレス・同意していない題目は出さない。"""
@@ -708,6 +907,7 @@ def run_draw(source_file: Path, outdir: Path, mode: str = MODE,
                    "last_form_response_id":history["last_id"],
                    "manual_lists":history["manual_lists"],
                    "timestamp_timezone_assumption":FORM_EXPORT_TIMEZONE})
+    report["notification_queues"] = write_notification_workbooks(internal, records, onsite, phase)
     (internal / "実行条件_監査用.json").write_text(json.dumps(report,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
     return report
 
@@ -733,6 +933,7 @@ def main():
     print("抽選実行結果（個人情報は表示しません）:")
     print(json.dumps({k:report[k] for k in ("draw_date","price_date","nikkei_close","phase","counts")},ensure_ascii=False,indent=2))
     print("出力先:",Path(args.output).resolve())
+    print("採択通知・参加証台帳:", report["notification_queues"], "=> internal_private/powerautomate/")
     print("[重要] internal_private/ と入力ExcelはGitHubへアップロードしないでください")
     if report["phase"] != "FINAL": print("[重要] PREVIEWは公開禁止です")
     try:

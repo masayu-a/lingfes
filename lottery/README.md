@@ -126,3 +126,18 @@ python -m unittest discover -s lottery/tests -v
 ## 8. GitHubのWindows Web画面から更新する場合
 
 ZIP内の**同じパスにあるソースファイル**を`main`ブランチへ上書きします。`src/2027/index.html`は案内、`lottery/`以下は抽選プログラムです。`main`の更新後、GitHub Actionsが`public/`を生成します。`lottery`ブランチも保守するなら同じ`lottery/`ソースを反映してください。`web_public/`は実行結果なので**今はGitHubへ登録しません**。
+
+## 9. Power Automate採択通知・参加証PDF用のExcel台帳（新規）
+
+**入力は今までどおり、Microsoft Formsの「回答をExcelで開く」で取得する元の発表申込Excel（新規・修正・取消を含む）1個です。** 別の抽選結果Excelや手作りした中間Excelは入力不要です。
+
+従来の3段階抽選を終了すると、`internal_private/powerautomate/` に次の2つのファイルが自動生成されます。
+
+- `01_採択通知_管理台帳.xlsx`：Excelテーブル `SelectionQueue`。受付番号（4桁）ごとに、ブース採択とポスター・所内配信結果を統合し、`NoticeCode` を `ONLINE` / `DAY1` / `DAY2` / `BOTH` / `GALLERY_OVERFLOW` / `GALLERY_COAUTHOR` / `GALLERY_MANUAL` のいずれかで確定します。取消・修正前・試験登録・Reject・締切後は含めません。
+- `02_参加証配信_管理台帳.xlsx`：Excelテーブル `BadgeQueue`。主発表者1人1行で、国語研への現地参加がある `DAY1` / `DAY2` / `BOTH` のみを記載します。オンラインのみの方・ギャラリー対象者には現地参加証を生成しません。
+
+抽選結果（`BoothResult`、`PosterResult`、`OnsiteResult`）はFormsの「希望」回答ではなく公式抽選で確定した値です。現地ポスターは最大24件、3/27所内配信は定員外を除いて最大28席です。ポスター採択のうち所内配信希望者への優先割当を維持しています。
+
+**セーフガード：** 出力時は全行 `SendStatus=HOLD`、`AdminApproved=NO`、確定版PDFの検査 `PDFVerified=NO`、参加証の `PDFPath` 空欄です。`DrawPhase=PREVIEW` の結果は `IsDummy=YES` とし、**送信テストでもメール宛先を必ず事務局に固定**してください。実際の申込者への送信は、本番終値とフォーム原簿の確認後に `DrawPhase=FINAL` を確認し、個別に承認してください。ExcelをOneDriveに置くだけではメールは送られません。
+
+Power Automateは `SelectionQueue` の `NoticeCode` で通知本文を切り替え、`BadgeQueue` の `BadgeType` でPDF添付対象を判断します。2本の手動実行フローに分け、送信成功後にのみ `SendStatus=SENT` と `SentAt` を更新してください。2つのExcelは**必ずアクセス制限のあるOneDrive**に置き、GitHubや公開サイトには上げないでください。一般参加のみの方の3/28現地参加は別の参加申込フォームで管理します。
