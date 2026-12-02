@@ -15,6 +15,9 @@ jobs:
       - name: Build and check JavaScript-free HTML
         run: |
           python3 scripts/build_site.py
+          # build_site.py recreates public/, so copy standalone pages before validation.
+          cp src/2027/consultation-guide.html public/2027/consultation-guide.html
+          cp src/2027/anti-harassment.html public/2027/anti-harassment.html
           python3 scripts/validate_site.py
       - name: Copy only public HTML and CSS to approved web directory
         shell: bash
