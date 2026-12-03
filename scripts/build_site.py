@@ -24,6 +24,7 @@ SLOTS = {
     "C": ("14:30〜16:00", "完成研究"),
 }
 ONSITE_BOOTH_NUMBERS = {27, 28, 29, 30, 33, 34, 35, 36}
+STATIC_2027_PAGES = ("consultation-guide.html", "anti-harassment.html")
 
 
 def h(v: object) -> str:
@@ -256,6 +257,10 @@ def build() -> None:
         template=template.replace(token,content)
     template = re.sub(r'<div class="cta-group">\s*</div>', "", template)
     (PUBLIC/'2027/index.html').write_text(template,encoding='utf-8')
+    # Keep every published 2027 page in this build. Local builds, Actions
+    # previews, and deployments must not need a separate post-build copy step.
+    for filename in STATIC_2027_PAGES:
+        shutil.copyfile(SOURCE/'2027'/filename, PUBLIC/'2027'/filename)
     # Only publish program and map pages after real presentation entries exist.
     if pres:
         (PUBLIC/'2027/program.html').write_text(make_program(pres),encoding='utf-8')
