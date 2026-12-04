@@ -44,4 +44,4 @@ GitHub上の編集元は `src/2027/index.html` の `<section id="faq">` です�
 
 https://forms.cloud.microsoft/Pages/ResponsePage.aspx?id=WgYfnQMt70Gf98AUO1nLLAkLOaIRaiNJlRKh9BAqswtUREw1WEJPNkhHU0k2REtNWTVCU003TjlYNi4u
 
-埋め込み：`src/2027/index.html` の `<section id="contact">` を修正してください。
+回答用URLを変更する場合は `data/site-2027.json` の `contact_url` を更新してください。現在のMicrosoft Formsでは同じURLから直接リンクと埋め込みが生成されます。

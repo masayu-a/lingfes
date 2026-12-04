@@ -24,7 +24,17 @@ SLOTS = {
     "C": ("14:30〜16:00", "完成研究"),
 }
 ONSITE_BOOTH_NUMBERS = {27, 28, 29, 30, 33, 34, 35, 36}
+ONSITE_SEAT_CAPACITY = 28
 STATIC_2027_PAGES = ("consultation-guide.html", "anti-harassment.html")
+FORM_LABELS = {
+    "presentation_application_url": "発表申込フォームを開く",
+    "pdf_submission_url": "発表資料PDFを提出する",
+    "participation_application_url": "参加申込フォームを開く",
+    "online_participation_url": "3月27日・オンライン参加申込",
+    "ninjal_onsite_20270327_url": "3月27日・所内配信の手続き（対象者向け）",
+    "onsite_20270328_url": "3月28日・現地参加申込",
+    "contact_url": "お問い合わせフォームを開く",
+}
 
 
 def h(v: object) -> str:
@@ -50,7 +60,7 @@ def read_json(name: str) -> dict:
 
 
 def validate(site: dict, program: dict) -> list[dict]:
-    for key in ("presentation_application_url", "pdf_submission_url", "contact_url", "online_participation_url", "ninjal_onsite_20270327_url", "onsite_20270328_url"):
+    for key in FORM_LABELS:
         https_url(site.get(key, ""), key)
     pres = program.get("presentations", [])
     if not isinstance(pres, list):
@@ -97,10 +107,43 @@ def validate(site: dict, program: dict) -> list[dict]:
     return pres
 
 
-def link_or_pending(label: str, url: str) -> str:
-    if not url:
-        return ""
-    return f'<a class="btn" href="{h(url)}" target="_blank" rel="noopener noreferrer">{h(label)} →</a>'
+def form_link(site: dict, key: str) -> str:
+    url = site.get(key, "")
+    if url:
+        return f'<a class="btn" href="{h(url)}" target="_blank" rel="noopener noreferrer">{FORM_LABELS[key]}</a>'
+    return ""
+
+
+def form_actions(site: dict, keys: tuple[str, ...], pending: str = "") -> str:
+    links = "".join(form_link(site, key) for key in keys)
+    if links:
+        return f'<div class="cta-group">{links}</div>'
+    if pending:
+        return f'<p><strong>{h(pending)}</strong></p>'
+    return ""
+
+
+def contact_form(site: dict) -> str:
+    action = form_actions(site, ("contact_url",), "お問い合わせフォームは準備中です。")
+    url = urlsplit(site.get("contact_url", ""))
+    if url.hostname != "forms.cloud.microsoft" or url.path != "/Pages/ResponsePage.aspx":
+        return action
+    embed_query = f"{url.query}&embed=true" if url.query else "embed=true"
+    embed_url = h(url._replace(query=embed_query, fragment="").geturl())
+    return (
+        f'{action}\n<iframe title="言語学フェス2027 お問い合わせフォーム" '
+        f'src="{embed_url}" loading="lazy" width="640" height="960"></iframe>'
+    )
+
+
+def render_page(filename: str, replacements: dict[str, str]) -> str:
+    template = (SOURCE / filename).read_text(encoding="utf-8")
+    for token, content in replacements.items():
+        placeholder = "{{" + token + "}}"
+        if placeholder not in template:
+            raise ValueError(f"Missing placeholder in src/{filename}: {placeholder}")
+        template = template.replace(placeholder, content)
+    return template
 
 
 def header(title: str, description: str, active: str = "") -> str:
@@ -153,7 +196,7 @@ def make_map(slot: str, idx: dict[tuple[str, str], dict]) -> str:
 <div class="booths" aria-label="{slot}枠のP01からP36">{''.join(blocks)}</div></div>
 <div class="legend"><span><span class="dot"></span>通常ブース</span><span><span class="dot o"></span>現地配信候補（8ブース）</span></div>
 <p class="muted-note">各ブースをクリックすると、この時間帯の発表プログラムに移動します。未採択・未登録のブースは時間帯の一覧へ移動します。</p></section>
-<section><h2>発表資料とoVice</h2><p>採択された発表の題名・発表者・公開許諾済みPDF・oViceのリンクはプログラムに掲載します。公開資料がまだない場合も、会場位置はブース番号で確認できます。</p>
+<section><h2>発表資料とオンライン会場</h2><p>採択された発表の題名・発表者・公開許諾済みPDFはプログラムに掲載します。oViceの会場URLは参加申込済みの方に個別にご案内します。会場内の発表位置はブース番号で確認できます。</p>
 <p><a class="btn" href="program.html#slot-{slot}">{slot}枠の発表一覧へ →</a>　<a href="./">開催概要へ戻る</a></p></section>
 {footer()}'''
 
@@ -180,12 +223,11 @@ def make_program(presentations: list[dict]) -> str:
                 day2 = ' <span class="pill">3/28 現地ポスター</span>' if p.get('day2_poster',False) else ''
                 title=h(p['title']);authors=h(p['authors']);summary=h(p.get('summary',''))
                 extra=f'<p class="program-abstract">{summary}</p>' if summary else ''
-                links=[]
-                for name,key in (("PDF","pdf_url"),("oVice","ovice_url")):
-                    v=p.get(key,'')
-                    if v:
-                        links.append(f'<a href="{h(v)}" target="_blank" rel="noopener noreferrer">{name}を開く</a>')
-                related=(f'<p class="program-link-row">{" ／ ".join(links)}</p>' if links else '<p class="small">資料リンク：準備中／非公開</p>')
+                pdf_url = p.get("pdf_url", "")
+                related = (
+                    f'<p class="program-link-row"><a href="{h(pdf_url)}" target="_blank" rel="noopener noreferrer">PDFを開く</a></p>'
+                    if pdf_url else '<p class="small">資料リンク：準備中／非公開</p>'
+                )
                 out.append(f'<tr id="{slot}-{booth}"><td><a href="map-{slot.lower()}.html">{booth}</a></td><td><strong>{title}</strong>{onsite}{day2}<div class="program-author">{authors}</div>{extra}{related}</td></tr>')
             out.append('</tbody></table></div>')
         out.append('</section>')
@@ -242,21 +284,21 @@ def build() -> None:
     (PUBLIC/'assets').mkdir(parents=True, exist_ok=True)
     (PUBLIC/'2027').mkdir(parents=True, exist_ok=True)
     shutil.copyfile(SOURCE/'assets/styles.css', PUBLIC/'assets/styles.css')
-    shutil.copyfile(SOURCE/'index.html', PUBLIC/'index.html')
-    template=(SOURCE/'2027/index.html').read_text(encoding='utf-8')
-    mapping={
-        '{{PRESENTATION_LINK}}':link_or_pending('発表申込',site.get('presentation_application_url','')),
-        '{{PDF_LINK}}':link_or_pending('PDF提出',site.get('pdf_submission_url','')),
-        '{{ONLINE_PARTICIPATION_LINK}}':link_or_pending('3月27日・オンライン参加申込',site.get('online_participation_url','')),
-        '{{DAY1_NINJAL_LINK}}':link_or_pending('3月27日・国語研からの参加申込',site.get('ninjal_onsite_20270327_url','')),
-        '{{DAY2_ONSITE_LINK}}':link_or_pending('3月28日・現地参加申込',site.get('onsite_20270328_url','')),
+    seats = {"ONSITE_SEAT_CAPACITY": str(ONSITE_SEAT_CAPACITY)}
+    (PUBLIC/'index.html').write_text(render_page('index.html', seats), encoding='utf-8')
+    participation_keys = (
+        ("participation_application_url",) if site.get("participation_application_url")
+        else ("online_participation_url", "onsite_20270328_url")
+    )
+    replacements = {
+        **seats,
+        "PRESENTATION_ACTION": form_actions(site, ("presentation_application_url",), "発表申込フォームは準備中です。"),
+        "PDF_ACTION": form_actions(site, ("pdf_submission_url",)),
+        "PARTICIPATION_ACTION": form_actions(site, participation_keys, "参加申込フォームは準備中です。"),
+        "DAY1_NINJAL_ACTION": form_actions(site, ("ninjal_onsite_20270327_url",)),
+        "CONTACT_ACTION": contact_form(site),
     }
-    for token,content in mapping.items():
-        if token not in template:
-            raise ValueError(f'Missing placeholder in src/2027/index.html: {token}')
-        template=template.replace(token,content)
-    template = re.sub(r'<div class="cta-group">\s*</div>', "", template)
-    (PUBLIC/'2027/index.html').write_text(template,encoding='utf-8')
+    (PUBLIC/'2027/index.html').write_text(render_page('2027/index.html', replacements), encoding='utf-8')
     # Keep every published 2027 page in this build. Local builds, Actions
     # previews, and deployments must not need a separate post-build copy step.
     for filename in STATIC_2027_PAGES:

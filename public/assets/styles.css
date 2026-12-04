@@ -336,6 +336,9 @@ tr:last-child td { border-bottom-color: var(--rule); }
   color: var(--ink);
 }
 .program-table td, .program-table th { padding-top: 10px; padding-bottom: 10px; }
+#outline .program-table table { min-width: 0; }
+#outline .program-table td:first-child { width: 1%; }
+#outline .program-table td, #outline .program-table th { font-size: .875rem; }
 .program-abstract { margin-top: 5px; color: var(--muted); font-size: .82rem; }
 .program-author { margin-top: 5px; color: var(--ink-soft); font-size: .83rem; }
 .program-link-row { margin-top: 5px; font-size: .83rem; }
@@ -398,6 +401,8 @@ tr:last-child td { border-bottom-color: var(--rule); }
   transition: color .16s ease, background .16s ease;
 }
 .btn:hover, .btn:focus-visible { background: var(--sheet); color: var(--ink); }
+.hero .cta-group, .record-card .cta-group { align-items: center; }
+.em .cta-group { margin: .85em 0; }
 .btn.disabled, .btn[aria-disabled="true"] {
   color: var(--muted);
   background: var(--subtle);
@@ -429,7 +434,14 @@ tr:last-child td { border-bottom-color: var(--rule); }
 .festival-2027 #faq > .grid2 > .panel > p,
 .festival-2027 #faq > .grid2 > .panel > ul { grid-column: 2; }
 .festival-2027 #faq > .grid2 > .panel > p:last-child { margin-bottom: 0; }
-.festival-2027 #contact iframe { width: 100%; background: #fff; border: 1px solid var(--rule); }
+.festival-2027 #contact iframe {
+  display: block;
+  width: 100%;
+  max-height: 100vh;
+  margin-top: 16px;
+  background: #fff;
+  border: 1px solid var(--rule);
+}
 .festival-2027 #committee .panel { background: transparent; border: 0; padding: 2px 0 0; }
 .committee-list {
   display: grid;

@@ -4,9 +4,10 @@
   "status": "準備中",
   "presentation_application_url": "",
   "pdf_submission_url": "",
-  "contact_url": "",
+  "contact_url": "https://forms.cloud.microsoft/Pages/ResponsePage.aspx?id=WgYfnQMt70Gf98AUO1nLLAkLOaIRaiNJlRKh9BAqswtUREw1WEJPNkhHU0k2REtNWTVCU003TjlYNi4u",
   "site_base_url": "https://www2.ninjal.ac.jp/lingfes/",
   "note": "申込URLを設定する場合は data/site-2027.json を更新してください。未設定のリンクは公開HTMLに表示しません。",
+  "participation_application_url": "",
   "online_participation_url": "",
   "ninjal_onsite_20270327_url": "",
   "onsite_20270328_url": ""
