@@ -9,7 +9,8 @@
       修正・取消は旧IDと主発表者の氏名・メールアドレスの一致が必須。
       以前の回答は消さずに内部の履歴に残し、最後の修正申込のみ有効。
   (3) 事務局指定の試験登録・多重Rejectを除外し、同一コアタイムの共著
-      重複は最後の申込だけをブース抽選へ、古い申込をギャラリー対象にする。
+      重複は手動指定を除外してから受付番号降順に判定し、既に残した申込と
+      著者が直接重複する申込だけをギャラリー候補にする。
   (4) 2027-02-01の日経平均終値を使い、ブース A/B/C を各36件選ぶ。
   (5) ブース採択者の希望者から、3月28日のポスター A/B/C を各8件選ぶ。
   (6) 3月27日現地配信はオンラインブース採択者を「人」単位で最大28席選ぶ。同一人物が
@@ -398,25 +399,38 @@ def classify_submissions(records: list[dict]) -> dict:
             r.update(status="CANCEL_REQUEST", reason=f"旧番号{r['old_id']}を取消")
         else:
             raise AssertionError(r["action"])
-    # ACTIVE以外の回答（試験、Reject、履歴取消）は著者重複判定の対象外。
+    # 旧監査CSVとの互換性: 手動移動前の全有効申込について各著者の最大IDを記録。
+    # これは診断情報であり、降順貪欲法の判定には用いない。
     latest = {}
     for r in records:
         if r["status"] == "ACTIVE":
             for key in r["author_keys"]:
                 latest[(r["slot"], key)] = r["id"]
-    for r in records:
+
+    # 手動ギャラリー指定は自動重複判定より先に確定。
+    # 修正済み・取消・Rejectなどを誤指定した場合は従来どおり停止する。
+    for aid in sorted(groups["coauthor"]):
+        if by_id[aid]["status"] != "ACTIVE":
+            raise ValueError(f"共著ギャラリー指定ID {aid} は修正・取消・Reject等です。手動リストを確認してください")
+        by_id[aid].update(status="GALLERY_MANUAL", reason="事務局指定の共著重複ギャラリー移動")
+
+    # コアタイムごとに受付番号の降順で判定する。
+    # 残した申込の著者だけを登録し、除外した申込の著者は登録しない。
+    selected_by_slot_author = {}
+    for r in sorted(records, key=lambda r: r["no"], reverse=True):
         if r["status"] != "ACTIVE":
             continue
-        later = sorted({latest[(r["slot"], author)] for author in r["author_keys"]
-                        if latest[(r["slot"], author)] != r["id"]})
-        if later:
-            r.update(status="GALLERY_COAUTHOR", reason="同じ枠で共著者重複。後の申込="+",".join(later))
-        elif r["id"] in groups["coauthor"]:
-            r.update(status="GALLERY_MANUAL", reason="事務局指定の共著重複ギャラリー移動")
-    for aid in groups["coauthor"]:
-        if by_id[aid]["status"] not in ("GALLERY_COAUTHOR", "GALLERY_MANUAL"):
-            raise ValueError(f"共著ギャラリー指定ID {aid} は修正・取消・Reject等です。手動リストを確認してください")
+        keys = [(r["slot"], author) for author in r["author_keys"]]
+        conflicts = sorted({selected_by_slot_author[key] for key in keys
+                            if key in selected_by_slot_author})
+        if conflicts:
+            r.update(status="GALLERY_COAUTHOR",
+                     reason="同じ枠で共著者重複。後のブース抽選対象申込="+",".join(conflicts))
+        else:
+            for key in keys:
+                selected_by_slot_author[key] = r["id"]
     return {"last_id": last, "latest_by_slot_author": latest,
+            "selected_by_slot_author": selected_by_slot_author,
             "manual_lists": {k: sorted(v) for k, v in groups.items()}}
 
 
@@ -858,7 +872,7 @@ h1,h2{{color:#172e56}}h2{{margin-top:36px;border-bottom:1px solid #aab5c2;paddin
 <h2>3月27日 現地配信・参加（28席）</h2><p>申込番号は同一の主発表者について最小の有効番号で表示。所内配信希望の現地ポスター採択者を先に割当て、残る28席をオンラインブース採択者の所内配信希望者から抽選。ギャラリー対象者と一般参加のみの方は対象外。</p>
 {tbl(onsite_rows, [('id','代表申込番号'),('rank','優先枠込み順位'),('priority','ポスター優先'),('result','区分')])}
 <h2>多重申込Reject一覧</h2>{tbl(rejected,[('id','申込番号'),('slot','枠')])}
-<h2>フェス・ギャラリー対象一覧</h2><p>資料を掲載するのは掲載希望を得た申込のみです。共著重複・定員超過の申込はブースの繰上げ対象にはなりません。</p>
+<h2>フェス・ギャラリー対象一覧</h2><p>同一コアタイムの著者重複は受付番号降順で、既にブース抽選対象として残った申込との直接重複だけを判定します。事務局の手動ギャラリー指定は事前に除外します。</p><p>資料を掲載するのは掲載希望を得た申込のみです。共著重複・定員超過の申込はブースの繰上げ対象にはなりません。</p>
 {tbl(gallery,[('id','申込番号'),('slot','枠'),('consent','公開希望')])}
 <p>試験登録・修正履歴・取消・個人情報は掲載しません。</p></body></html>'''
 
@@ -893,6 +907,11 @@ def run_draw(source_file: Path, outdir: Path, mode: str = MODE,
     write_csv(internal / "共著者別_最後の発表者ID_内部用.csv",
               ["slot", "author_key", "last_id"],
               [{"slot":s,"author_key":a,"last_id":i} for (s,a),i in sorted(history["latest_by_slot_author"].items())])
+    # 旧CSVは最大ID診断として維持し、新CSVには実際の抽選対象IDを出力。
+    write_csv(internal / "共著者別_ブース抽選対象ID_内部用.csv",
+              ["slot", "author_key", "candidate_id"],
+              [{"slot":s,"author_key":a,"candidate_id":i}
+               for (s,a),i in sorted(history["selected_by_slot_author"].items())])
     write_csv(internal / "運営参加希望者_内部用.csv", ["id","name","email","slot"],
               [r for r in records if r["status"] in ("BOOTH_SELECTED","GALLERY_OVERFLOW","GALLERY_COAUTHOR","GALLERY_MANUAL") and r["future_organizer"]])
     for label, statuses in (
@@ -928,6 +947,8 @@ def run_draw(source_file: Path, outdir: Path, mode: str = MODE,
         "draw_date":DRAW_DATE,"deadline_jst":DEADLINE_JST,"price_date":price_date,
         "nikkei_close":price,"phase":phase,"price_source":"Yahoo Finance ^N225, verify with Nikkei official",
         "hash_order":"SHA-256 hex ascending","four_digit_padding":True,
+        "coauthor_policy":"descending_greedy_same_slot_v1",
+        "coauthor_manual_gallery_preexcluded":True,
         "hash_patterns":["lingfes2027|{slot}|{close}|{id4}",
                          "lingfes2027|POSTER|{slot}|{close}|{id4}",
                          "lingfes2027|ONSITE|{close}|{min_active_id4_per_person}"],
